@@ -69,6 +69,12 @@ def main():
     cfg.update(TECH)
     if tiles == "micro":
         cfg.update(MICRO)
+        # The container's gate (micro_container.py check_micro_tile) and its power vias want
+        # the Metal3 straps exactly where the template has them: 11.34 um from the die bottom
+        # and every 15.12 after (PDN_HOFFSET 7.56 above a core that starts one 3.78 um row up).
+        # The seven-track core starts one 2.94 um row up, so the offset grows by the difference
+        # (run t2's straps sat 0.84 um low and the gate refused the tile).
+        cfg["PDN_HOFFSET"] = round(MICRO["PDN_HOFFSET"] + 3.78 - 2.94, 2)
     recipe = os.path.join(HERE, "recipe.json")
     if os.path.exists(recipe):
         cfg.update(load_json(recipe))

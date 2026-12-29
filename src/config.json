@@ -45,10 +45,7 @@
   "//": "No buffer on each input port: the Tiny Tapeout mux drives ui_in.",
   "DESIGN_REPAIR_BUFFER_INPUT_PORTS": 0,
 
-  "//": "Repair limits as on the gf180 tile: at the PDK's fanout 10 the repair buffers the instruction nets, which fan out to the whole datapath, and no corner has a slew violation at 32 MHz.",
-  "MAX_FANOUT_CONSTRAINT": 24,
-  "DESIGN_REPAIR_MAX_SLEW_PCT": 0,
-  "DESIGN_REPAIR_MAX_CAP_PCT": 0,
+  "//": "Repair limits at LibreLane's defaults (fanout 10, slew and cap margins 20%): on the PDK-cell tile they were 24 / 0 / 0 to save the buffers, and on the 7T tile that left two instruction nets of fanout 11 on the library's _0 drives at 0.85-0.88 ns slew at the slow corner (the limit is 0.8; the resizer repairs at the typical corner only). The area is there now (harden/, HARDEN.md).",
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,
@@ -57,6 +54,15 @@
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
+
+  "//": "The library's own settings (its README): the power nets by these names, KLayout's stream-in resolving cell name conflicts in favour of the library's GDS, Magic extracting and checking the GDS (on the LEF abstract its Metal1 pin rectangles fail the minimum area rule M1.d, 3189 times on run t1: the real metal merges them)",
+  "VDD_NETS": ["VPWR"],
+  "GND_NETS": ["VGND"],
+  "KLAYOUT_CONFLICT_RESOLUTION": "OverwriteCell",
+  "MAGIC_EXT_USE_GDS": true,
+  "MAGIC_DRC_USE_GDS": true,
+  "//": "the resizer repairs slews at the typical corner only, and the 7T cells' slews grow by a third or more to the slow corner: t1 (margin 0) had 22 violations there, t2 and t3 (the default 20%) none, the glyph-7t's runs needed 35 - the same margin here so the next draw, on the runner, stays clean",
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 35,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 

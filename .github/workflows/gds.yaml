@@ -64,6 +64,7 @@ jobs:
           path: |
             harden/runs/${{ env.TAG }}/final
             harden/runs/${{ env.TAG }}/*/reports
+            harden/runs/${{ env.TAG }}/*-openroad-stapostpnr/*/*.rpt
             harden/harden-${{ env.TAG }}.log
 
       - name: Create and publish the GDS artifact

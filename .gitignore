@@ -31,3 +31,5 @@ ttharden.log
 precheck-wokwi.log
 pdk
 harden/tt_block_micro_pgvdd_7t.def
+*.done
+harden/*.done

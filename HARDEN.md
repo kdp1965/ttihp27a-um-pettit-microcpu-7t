@@ -530,3 +530,43 @@ PROMOTED (Ken, 2026-12-26: "Promote both and push"): `make promote RUN=runs/mc2e
 the netlist byte-identical to mc2c's and mc2p's (the gate-level 5 of 5 holds), the GDS with the 0.8 um
 stripe pair at 0.72 um in each margin, the LEF with the power pins on Metal3 only; precheck passed,
 `check_micro_tile` OK on local_build itself; pushed.
+
+## The seven-track library: tt_um_pettit_microcpu_7t (2026-12-29)
+
+This repository is the MicroCPU as designed (four clocks a word, INCP / DECP, the flags,
+every flop on the asynchronous reset: the design promoted above as mc2e) hardened against
+[Michael Bell's sg13cmos5l7t library](https://github.com/MichaelBell/ihp-cmos5l-7t)
+(commit dfe7eb1, its Build SCL artifact in `lib/`: 40 cells on a 0.48 x 2.94 um CoreSite7T,
+tapless cells with a 0.96 um tap, Metal1 pins) in place of the PDK's sg13cmos5l cells. The
+setup is the one of [ttihp27a-um-pettit-glyph-7t](https://github.com/kdp1965/ttihp27a-um-pettit-glyph-7t)
+(HARDEN.md there has the findings for the library's author): `make -C harden pdk` builds
+`pdk/`, the ciel PDK by symlinks with the library as a second cell library, the flow runs
+with `--manual-pdk --pdk-root pdk --scl sg13cmos5l7t`, and the micro template's 16 CoreSite
+rows become 21 CoreSite7T rows (`harden/def_template_7t.py`, run by configure.py: the DEF
+parser wants every site of the template's ROW statements in a LEF). No margin stripes, no
+placement blockages, no power-pin trimming: the shuttle's own micro tile power grid
+(configure.py's MICRO), as the container wants it.
+
+Synthesis: 2870 um2, 283 cells, 40 dfrtp_1 (29.6 um2 each; the PDK's dfrbpq_1 is 49.0), no
+tie cells, against 4148 um2 in the PDK's cells (69%). The core is 21 x 168 sites, 4979 um2:
+58% before the clock tree and the repairs, where the PDK-cell design stood at 95% and only
+fit with the power stripes moved into the margins.
+
+| run | recipe | result |
+|---|---|---|
+| t1 | src/config.json with the library's names (density 80, no delaybuf_1, a buf_2 / buf_4 clock tree) and the PDK-cell tile's repair limits (fanout 24, slew and cap margins 0) | 3281 um2, 65.9%; router 258 286 270 118 114 114 88 52 28 27 27 3 3 2 2 2 0; route DRC 0, LVS 0, antenna 0; hold +0.054 / +0.115 / +0.125 ns; setup +12.66 ns at the 50 ns period; 0.144 mW. **Magic DRC 3189**, every one `Metal1 minimum area (M1.d)`, over the whole core: Magic checked the LEF abstracts, whose Metal1 pin rectangles are below the minimum area on their own (the library's README asks for MAGIC_DRC_USE_GDS); the shuttle precheck on the GDS PASSED. **22 max-slew violations at the slow corner**: two instruction nets of fanout 11 on the library's `_0` drives at 0.85-0.88 ns (the limit is 0.8), and the resizer repairs at the typical corner only (PNR_CORNERS defaults to DEFAULT_CORNER) |
+| t2 | + the library's checker settings (VDD_NETS / GND_NETS, KLAYOUT_CONFLICT_RESOLUTION OverwriteCell, MAGIC_EXT_USE_GDS, MAGIC_DRC_USE_GDS) and the repair limits at LibreLane's defaults (fanout 10, margins 20%) | CLEAN: every signoff count 0, slew 0; 3321 um2, 66.7%; 12 repair buffers, 8 hold buffers, 24 clock buffers, 46 taps; router 308 304 203 94 25 7 7 0; hold +0.047 / +0.098 / +0.137 ns; setup +12.69 ns; 0.148 mW; precheck PASSED; gate-level bench on the library's models 5/5 PASS. **The container's gate refused it**: `check_micro_tile` found the Metal3 power straps off the template, at 9.90-11.10 um where the template has 10.74-11.94: PDN_HOFFSET 7.56 is measured from the core's bottom row, and a 7T row is 0.84 um shorter than the PDK's. The container's power vias land on those straps |
+| t3 | + PDN_HOFFSET 8.40 (configure.py: the template's offset plus the 0.84 um row difference) | CLEAN: every signoff count 0; 3315 um2, 66.6%; router 273 316 320 249 147 94 79 74 37 29 29 1 1 0; hold +0.041 / +0.090 / +0.123 ns; setup +12.81 ns; the straps at 10.74-11.94 and every 15.12 um, as the template's; **`check_micro_tile` OK**; precheck and the gate-level bench in the next paragraph |
+| t4 | + DESIGN_REPAIR_MAX_SLEW_PCT 35 (the glyph-7t's finding: the 7T cells' slews grow by about a third from the typical corner, where the resizer works, to the slow one; the default 20% margin left t1-style violations on other draws) | CLEAN: every signoff count 0; 3316 um2, 66.6%; router 272 288 347 141 129 85 52 36 31 31 8 8 0; hold +0.042 / +0.092 / +0.127 ns; setup +12.80 ns; `check_micro_tile` OK. **src/config.json and configure.py are t4's recipe**; precheck and the gate-level bench in checks-t4.done |
+
+t3's checks: precheck PASSED (precheck-t3.log), gate-level bench 5/5 (gl-t3.log).
+
+So the MicroCPU as designed fits the shuttle's micro tile in the 7T cells at two
+thirds of the core with the standard power grid, and passes the container's gate:
+it can go into the shuttle's own generic container (micro_container.py, slot for
+slot the same mux and jumpers as the PDK-cell version's) for a side-by-side on one
+die. The slow-corner slews are the finding to pass on: the 7T cells' slews grow by
+a third from the typical corner, where the resizer works, to the slow one, and the
+default 20% repair margin does not cover it (the glyph-7t repository's t6/t7:
+DESIGN_REPAIR_MAX_SLEW_PCT 35 there and here since t4; the defaults were enough
+for t2 and t3's draws, the margin keeps the runner's draw clean too).
