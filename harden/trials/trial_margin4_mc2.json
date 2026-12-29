@@ -1,0 +1,41 @@
+{
+  "//": "margin stripes, both nets in both margins at the template's 0.72 um spacing (three times the Metal2 minimum of 0.24 for wide metal; a VPWR-VGND bridge would not stay in this tile): 0.8 um stripes, VPWR 0.24-1.04 + VGND 1.76-2.56 on the left, VPWR 83.84-84.64 + VGND 85.36-86.16 on the right (pdngen: centre 0.64 = 0.48 + 0.16, pitch 83.60); 0.24 from the die edge, 0.32 from the rows; rows, rails and blockages as trial_margin.json",
+  "LEFT_MARGIN_MULT": 1,
+  "RIGHT_MARGIN_MULT": 1,
+  "PDN_VOFFSET": 0.16,
+  "PDN_VSPACING": 0.72,
+  "PDN_VPITCH": 83.6,
+  "//pins": "the LEF's Metal3 power pins kept at the template's strap extent 2.88-83.52 (the shuttle's micro_container.py check_micro_tile admits a tile only with them exactly there; Magic declares the whole strap the pin, so the strap ends in the margins become obstructions): flow.py Tile.TemplatePowerPins, lef_template_pins.py",
+  "TEMPLATE_POWER_PIN_X": [
+    2.88,
+    83.52
+  ],
+  "HARD_PLACEMENT_BLOCKAGES": [
+    [
+      0,
+      0,
+      2.88,
+      68.04
+    ],
+    [
+      83.52,
+      0,
+      86.4,
+      68.04
+    ]
+  ],
+  "//2": "the MicroCPU as designed (four clocks a word, INCP/DECP, every flop on the asynchronous reset: trials/tt_um_pettit_microcpu_t.v with ARST, 4175 um2 at AREA 1; 4614 after the buffers and the clock tree, 105% of the old usable area) on the margin-stripe tile",
+  "VERILOG_FILES": [
+    "dir::trials/tt_um_pettit_microcpu_t.v"
+  ],
+  "VERILOG_DEFINES": [
+    "ARST"
+  ],
+  "PL_TARGET_DENSITY_PCT": 94,
+  "//3": "mc2d: mc2's recipe (density 94) with the 0.8 um pair at the template's spacing in each margin (Ken, 2026-12-26: the pair's 0.24 um gap is closer than power nets are usually kept)",
+  "PDN_VWIDTH": 0.8,
+  "//obs": "the 0.8 um Metal2 stripes are narrower than the 1.0 um the precheck's pin check wants of every power port; they are tile-internal metal (the container lands its Via3 on the Metal3 straps), so the LEF declares them obstructions, as it does the strap ends",
+  "TEMPLATE_POWER_OBS_LAYERS": [
+    "Metal2"
+  ]
+}

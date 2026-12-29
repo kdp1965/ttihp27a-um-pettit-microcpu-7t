@@ -1,0 +1,25 @@
+{
+  "//": "margin stripes, both nets in both margins (every rail fed at both ends as on the template tile): 1.0 um stripes at 0.24 spacing, VPWR 0.28-1.28 + VGND 1.52-2.52 on the left, VPWR 83.66-84.66 + VGND 84.90-85.90 on the right (pdngen: centre 0.78 = 0.48 + 0.30, pitch 83.38); rows, rails and blockages as trial_margin.json",
+  "LEFT_MARGIN_MULT": 1,
+  "RIGHT_MARGIN_MULT": 1,
+  "PDN_VOFFSET": 0.3,
+  "PDN_VSPACING": 0.24,
+  "PDN_VPITCH": 83.38,
+  "//pins": "the LEF's Metal3 power pins kept at the template's strap extent 2.88-83.52 (the shuttle's micro_container.py check_micro_tile admits a tile only with them exactly there; Magic declares the whole strap the pin, so the strap ends in the margins become obstructions): flow.py Tile.TemplatePowerPins, lef_template_pins.py",
+  "TEMPLATE_POWER_PIN_X": [2.88, 83.52],
+  "HARD_PLACEMENT_BLOCKAGES": [
+    [
+      0,
+      0,
+      2.88,
+      68.04
+    ],
+    [
+      83.52,
+      0,
+      86.4,
+      68.04
+    ]
+  ],
+  "PDN_VWIDTH": 1.0
+}

@@ -1,0 +1,1 @@
+{"VERILOG_FILES": ["dir::trials/tt_um_pettit_microcpu_t.v"], "VERILOG_DEFINES": ["ARST", "NO_PAIR", "NO_CLKDATA_AV"], "SYNTH_STRATEGY": "AREA 1"}

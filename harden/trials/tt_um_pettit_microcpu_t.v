@@ -1,0 +1,305 @@
+/*
+ * Copyright (c) 2026 Ken Pettit
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * MicroCPU: a bit-serial 4-bit accumulator CPU for a Tiny Tapeout micro tile.
+ *
+ * State: A (4), R0..R3 (4 each), carry C, zero Z, PC (12).  The program, 4096
+ * words, is outside the chip: a host presents the word at PC on ui_in.
+ *
+ * An instruction takes four clocks, the least significant bit first.  Every
+ * register rotates one bit a clock, and the PC three, so that after the four
+ * they are back in place; no flip-flop needs a hold mux.  The phase counts
+ * the clocks 0..3 and is 0 after reset.
+ *
+ * ui_in: opcode in [7:4], operand n in [3:0], held for the four clocks.
+ *
+ *   0 LDI n   A = n                      8 LD  r   A = r           (n = 00rr)
+ *   1 ADI n   A = A + n                    ST  r   r = A           (n = 01rr)
+ *   2 ANI n   A = A & n                    INC r   r = r + 1       (n = 10rr)
+ *   3 ORI n   A = A | n                    DEC r   r = r - 1       (n = 11rr)
+ *   4 XRI n   A = A ^ n                  9 SHR     A = A >> 1      (n = xx00)
+ *   5 CPI n   flags of A - n               RRC     A = {C, A} >> 1 (n = xx01)
+ *   6 ADD r   A = A + r      (n = 00rr)    SHL     A = A << 1      (n = xx10)
+ *     ADC r   A = A + r + C  (n = 01rr)    RLC     A = {A, C}      (n = xx11)
+ *     SUB r   A = A - r      (n = 10rr)  A BR  n   PC[3:0] = n
+ *     SBC r   A = A - r - !C (n = 11rr)  B BZ  n   the same if Z
+ *   7 AND r   A = A & r      (n = 00rr)  C BNZ n   the same if not Z
+ *     OR  r   A = A | r      (n = 01rr)  D BC  n   the same if C
+ *     XOR r   A = A ^ r      (n = 10rr)  E IN  n   A = ui_in[3:0]: see below
+ *     CMP r   flags of A - r (n = 11rr)  F JMP n   PC = the next word, if condition n
+ *
+ * Opcode F with n[3] set is one word and steps a register pair as one 8-bit
+ * number (this is not in the sky130 MicroCPU of ttsky26e, where those codes
+ * are jumps; everything else is the same in both):
+ *   F 8   INCP R0   {R1, R0} = {R1, R0} + 1      F A   INCP R2   {R3, R2} = {R3, R2} + 1
+ *   F C   DECP R0   {R1, R0} = {R1, R0} - 1      F E   DECP R2   {R3, R2} = {R3, R2} - 1
+ * The operand is 1drr like INC and DEC's (10rr, 11rr), rr the pair's low
+ * register.  With an odd rr (F 9, F B, F D, F F) it is INC / DEC of that
+ * register with a Z that is of no use: not for programs.
+ *
+ * Opcode 9 with n = 4..15 does nothing in the chip.  Those twelve codes, and
+ * IN, are how a program reaches the host, which sees A, R1 and R0 after every
+ * instruction (below):
+ *   E n   IN  p   n = 0..14: the host puts input port p on ui_in[3:0]
+ *   E F   LDM     the host puts mem[{R1, R0}] there
+ *   9 n   OUT p   n = 4 + p, p = 0..9: the host takes A as output port p
+ *   9 E   STN     the host does mem[{R3, R2}] = A
+ *   9 F   STM     the host does mem[{R1, R0}] = A
+ * So {R1, R0} is a pointer into 256 nibbles of memory kept by the host, and
+ * {R3, R2} a second one for stores; INCP and DECP walk them, or count a loop
+ * of up to 256.
+ *
+ * Z follows the result of every instruction 0..9 except ST, and of IN; after
+ * INCP and DECP it tells whether all 8 bits are zero.
+ * C is the carry out of an addition, the inverse of the borrow of a
+ * subtraction or compare (BC after CPI n branches when A >= n), and the bit
+ * shifted out; the logic instructions, the loads, INC / DEC and INCP / DECP
+ * leave it alone.
+ *
+ * BR, BZ, BNZ and BC go to word n of the 16-word page they are in; a branch
+ * to itself is a halt.  JMP (F with n[3] clear) is two words: the second is a 12-bit address,
+ * which the host presents three bits a clock on ui_in[2:0], bits 2:0 first.
+ * Its conditions: n = 0 always, 1 if Z, 2 if not Z, 3 if C, 4 if not C, and
+ * 5, 6, 7 always too.  The address word is consumed whether or not the jump
+ * is taken.  Those last three are jumps for the host to give a meaning to,
+ * since it is the host that supplies the address:
+ *   F 5   CALL    the host remembers the address after the address word
+ *   F 6   RET     the host gives the address it remembered last
+ *   F 7   JPX     the host gives the address {A, R1, R0}
+ *
+ * uo_out, for the host (phase 3 is the last clock of an instruction):
+ *   phase 1, clk high   {R3, R2} as they were before this instruction; if it
+ *                       writes one of them, that one's bit 0 is already the new
+ *                       (INCP R2 and DECP R2 write both)
+ *   phase 3, clk high   [4] = C and [5] = Z as they will be after this instruction
+ *   phase 3, clk low    [3:0] = PC[11:8] of the next instruction, [7:4] = A as
+ *                       it will be after this one
+ *   phase 0, clk high   {R1, R0}
+ *   phase 0, clk low    PC[7:0]
+ * At other times it shows the registers and the PC as they rotate.
+ *
+ * Reset clears the PC, the phase and the JMP state; a program sets the
+ * registers and flags it uses.
+ */
+
+`default_nettype none
+
+module tt_um_pettit_microcpu (
+    input  wire [7:0] ui_in,
+    output wire [7:0] uo_out,
+    input  wire       clk,
+    input  wire       rst_n
+);
+
+  wire [3:0] op = ui_in[7:4];
+  wire [3:0] n  = ui_in[3:0];
+
+`ifdef PH8
+  reg  [2:0]  ph;                  // trial: eight clocks an instruction, the ALU idle in the last four
+`else
+  reg  [1:0]  ph;                  // which bit this clock works on
+`endif
+  reg  [11:0] pc;
+  reg  [3:0]  a, r0, r1, r2, r3;
+  reg         c, z;
+  reg         k, kp;               // the carries of the ALU and of the PC increment, between clocks
+  reg         pend, jt;            // this word is a JMP's address; and the jump is taken
+
+`ifdef PH8
+  wire first = (ph == 3'd0);
+  wire last  = (ph == 3'd3);
+  wire run   = ~pend & ~ph[2];                                 // trial: no writes in the idle phases
+`else
+  wire first = (ph == 2'd0);
+  wire last  = (ph == 2'd3);
+  wire run   = ~pend;
+`endif
+
+  wire       nb = n[ph[1:0]];                                       // this clock's bit of the operand
+  // INCP / DECP (F, n = 1dp0): the pair {R1, R0} (p = 0) or {R3, R2} (p = 1) as one 8-bit number, + 1 or - 1 (d).
+  // The low register goes through the adder as INC / DEC do; the high one has its own bit-serial
+  // half adder, whose carry in is "the low register is all ones" (all zeros for DEC) and whose
+  // carry between clocks is kept in jt, which only a JMP's second word reads.
+`ifdef NO_PAIR
+  wire       is_pi = 1'b0;                                     // trial: no INCP / DECP
+`else
+  wire       is_pi = (op == 4'hF) & n[3];
+`endif
+  wire       dec   = n[2];                                     // as in INC / DEC
+  wire [1:0] rs = n[1:0];
+  wire       rb = rs[1] ? (rs[0] ? r3[0] : r2[0]) : (rs[0] ? r1[0] : r0[0]);
+
+  // The adder, a bit a clock: x + y + carry
+  wire is_ldi  = (op == 4'h0) | (op == 4'hE);                  // LDI IN
+  wire is_imm  = (op == 4'h1) | (op == 4'h5);                  // ADI CPI
+  wire is_arr  = (op == 4'h6) | ((op == 4'h7) & (n[3:2] == 2'b11));   // ADD ADC SUB SBC CMP
+`ifdef NO_INC
+  wire is_inc  = is_pi;                                        // trial: no INC / DEC
+`else
+  wire is_inc  = ((op == 4'h8) & n[3]) | is_pi;                // INC DEC INCP DECP
+`endif
+`ifdef NO_SH
+  wire is_sh   = 1'b0;                                         // trial: no shifts
+`else
+  wire is_sh   = (op == 4'h9) & (n[3:2] == 2'b00);             // the shifts; 9 with n >= 4 is for the host
+`endif
+  wire is_shr  = is_sh & ~n[1];                                // SHR RRC
+  wire sub_r   = (op == 4'h7) | n[3];                          // SUB SBC CMP among is_arr
+  wire x   = is_inc ? rb : a[0];
+  wire y   = is_imm ? (op[2] ? ~nb : nb) :
+             is_arr ? (sub_r ? ~rb : rb) :
+             is_inc ? dec :
+                      a[0];                                    // SHL RLC: A + A
+  wire ci0 = is_imm ? op[2] :
+             is_arr ? ((op == 4'h7) ? 1'b1 : (n[2] ? c : n[3])) :
+             is_inc ? ~dec :
+                      (n[0] & c);
+  wire ci  = first ? ci0 : k;
+  wire s   = x ^ y ^ ci;
+  wire co  = (x & y) | (ci & (x ^ y));
+
+  // Logic: AND OR XOR with n or a register
+  wire       m  = op[2] & op[1] ? rb : nb;
+  wire [1:0] lf = (op == 4'h7) ? n[3:2] : (op[1:0] - 2'd2);    // 0 and, 1 or, 2 xor
+`ifdef LG_BITS
+  wire       lg = lf[1] ? (a[0] ^ m) : lf[0] ? (a[0] | m) : (a[0] & m);   // trial: lf bits directly
+`else
+  wire       lg = (lf == 2'd0) ? (a[0] & m) : (lf == 2'd1) ? (a[0] | m) : (a[0] ^ m);
+`endif
+`ifdef NO_LG
+  wire is_lg = 1'b0;                                           // trial: no logic ops
+`else
+  wire is_lg = (op == 4'h2) | (op == 4'h3) | (op == 4'h4) | ((op == 4'h7) & (n[3:2] != 2'b11));
+`endif
+
+  // Shift right: the result bit is the next bit up, and at the end C or 0
+  wire sh = last ? (n[0] & c) : a[1];
+
+  wire res = is_ldi ? nb :
+             (op == 4'h8) & ~n[3] ? rb :
+             is_lg  ? lg :
+             is_shr ? sh :
+                      s;
+
+  wire is_cmp = (op == 4'h5) | ((op == 4'h7) & (n[3:2] == 2'b11));
+  wire is_st  = (op == 4'h8) & (n[3:2] == 2'b01);
+  wire is_alu = ~op[3] | (op == 4'h8) | is_sh | is_pi | (op == 4'hE);
+  // the high register of the pair
+  wire [3:0] plo = n[1] ? r2 : r0;
+  wire       phb = n[1] ? r3[0] : r1[0];
+  wire       pt  = first ? (dec ? ~|plo : &plo) : jt;          // carry (borrow) into this bit
+  wire       ps  = phb ^ pt;
+  wire       pk  = (dec ? ~phb : phb) & pt;
+  wire       wr_p = run & is_pi;
+  wire wr_a   = run & is_alu & ~is_cmp & ~is_st & ~is_inc;
+  wire wr_r   = run & (is_st | is_inc);
+  wire wr_z   = run & is_alu & ~is_st;
+  wire wr_c   = run & (is_imm | is_arr | is_sh);
+  wire rin    = is_st ? a[0] : res;
+  wire [3:0] a_next = {wr_a ? res : a[0], a[3:1]};
+  wire z_next = wr_z ? ((first | z) & ~res & ~(is_pi & ps)) : z;   // zero so far (INCP DECP: of all 8 bits)
+  wire c_next = (wr_c & last) ? (is_shr ? k : co) : c;
+
+  // Branches and jumps
+`ifdef NO_BR
+  wire is_br  = 1'b0;                                          // trial: no page branches
+`else
+  wire is_br  = (op == 4'hA) | (op == 4'hB) | (op == 4'hC) | (op == 4'hD);
+`endif
+`ifdef NO_JMP
+  wire is_jmp = 1'b0;                                          // trial: no JMP
+`elsif NO_PAIR
+  wire is_jmp = (op == 4'hF);                                  // the sky130 ISA: every F is a jump
+`else
+  wire is_jmp = (op == 4'hF) & ~n[3];
+`endif
+  wire [2:0] sel  = is_jmp ? n[2:0] : {1'b0, ~op[1], op[0]};  // A B C D -> 0 1 2 3
+  wire cond = (sel == 3'd0) | ((sel == 3'd1) & z) | ((sel == 3'd2) & ~z) | ((sel == 3'd3) & c) | ((sel == 3'd4) & ~c)
+            | (sel[2] & (sel[1] | sel[0]));                    // 5, 6, 7: CALL RET JPX
+
+  // The PC, three bits a clock: + 1, or the page branch, or the JMP address
+  wire [3:0] inc    = {1'b0, pc[2:0]} + {3'b0, first | kp};
+  wire [2:0] br_ins = (ph == 2'd0) ? n[2:0] : (ph == 2'd1) ? {pc[2:1], n[3]} : pc[2:0];
+`ifdef PH8
+  wire [2:0] ins    = ph[2] ? pc[2:0] :                        // trial: the idle phases only rotate the PC
+                      pend ? (jt ? ui_in[2:0] : inc[2:0]) : (is_br & cond) ? br_ins : inc[2:0];
+`else
+  wire [2:0] ins    = pend ? (jt ? ui_in[2:0] : inc[2:0]) :
+                      (is_br & cond) ? br_ins : inc[2:0];
+`endif
+
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin
+      ph <= 2'd0; pc <= 12'd0; pend <= 1'b0;
+    end else begin
+      ph <= ph + 1'b1;
+      pc <= {ins, pc[11:3]};
+      if (last) pend <= run & is_jmp;
+    end
+
+`ifdef ARST
+  // trial: every flop on the asynchronous reset (a library flop has a RESET_B pin either way;
+  // a tied one costs a tiehi cell)
+  always @(posedge clk or negedge rst_n)
+    if (!rst_n) begin
+      a <= 4'd0; r0 <= 4'd0; r1 <= 4'd0; r2 <= 4'd0; r3 <= 4'd0;
+      k <= 1'b0; kp <= 1'b0; z <= 1'b0; c <= 1'b0; jt <= 1'b0;
+    end else begin
+`else
+  always @(posedge clk) begin
+`endif
+    a  <= a_next;
+    r0 <= {wr_r & (rs == 2'd0) ? rin : r0[0], r0[3:1]};
+    r1 <= {wr_r & (rs == 2'd1) ? rin : (wr_p & ~n[1]) ? ps : r1[0], r1[3:1]};
+    r2 <= {wr_r & (rs == 2'd2) ? rin : r2[0], r2[3:1]};
+    r3 <= {wr_r & (rs == 2'd3) ? rin : (wr_p & n[1]) ? ps : r3[0], r3[3:1]};
+    k  <= is_shr ? (first ? a[0] : k) : co;
+    kp <= inc[3];
+    z  <= z_next;
+    c  <= c_next;
+    if (run) jt <= is_pi ? pk : cond;
+  end
+
+`ifdef NO_LOWLAST
+  wire [7:0] low = pc[7:0];                                    // trial: no phase-3 low view
+`elsif NO_AVIEW
+  wire [7:0] low = last ? {pc[7:4], ins, pc[11]} : pc[7:0];    // trial: PC[11:8] at phase 3, no A view ([7:4] unspecified)
+`else
+  wire [7:0] low = last ? {a_next, ins, pc[11]} : pc[7:0];
+`endif
+  // after the first clock a register is one place round: bit 0 is at the top
+`ifdef NO_PH1
+  wire [7:0] high = last ? {r1[3:2], z_next, c_next, r0} : {r1, r0};   // trial: no {R3, R2} view
+`else
+  wire [7:0] high = last ? {r1[3:2], z_next, c_next, r0} :
+                    (ph == 2'd1) ? {r3[2:0], r3[3], r2[2:0], r2[3]} : {r1, r0};
+`endif
+`ifdef NO_CLKMUX
+  assign uo_out = high;                                       // trial: no low half
+`elsif PH8
+  // trial: four views selected by ph[1:0], read in phases 4 to 7 where every register is final and
+  // un-rotated here by wiring for the phase it is read in: phase 4 PC[7:0], phase 5 {A, PC[11:8]},
+  // phase 6 {R1, R0}, phase 7 {R3, R2}
+  assign uo_out = ph[1] ? (ph[0] ? {r3[0], r3[3:1], r2[0], r2[3:1]} : {r1[1:0], r1[3:2], r0[1:0], r0[3:2]})
+                        : (ph[0] ? {a[2:0], a[3], pc[8:5]} : pc[7:0]);
+`elsif NO_CLKDATA_AV
+  // trial: the clock is not a data input, one view a phase, every host convention kept and the
+  // flags dropped from the pins: phase 0 PC[7:0], phase 1 {R1, R0} and phase 2 {R3, R2} as they
+  // rotate (the host un-rotates them), phase 3 [7:4] = A as it will be, [3:0] = PC[11:8] of the
+  // next instruction.  IN / LDM take {R1, R0} from phase 1, OUT / STM / STN take A from phase 3
+  // and the pointers from phases 1 and 2.
+  assign uo_out = first ? pc[7:0] :
+                  last  ? {a_next, ins, pc[11]} :
+                  ph[1] ? {r3, r2} : {r1, r0};
+`elsif NO_CLKDATA
+  // trial: the clock is not a data input, one view a phase: phase 0 PC[7:0] (the whole clock, not
+  // its low half), phases 1 and 2 {R1, R0} as they rotate (the host un-rotates them), phase 3
+  // [5] = Z and [4] = C as they will be, [3:0] = PC[11:8] of the next instruction.  No A or {R3, R2} view.
+  assign uo_out = first ? pc[7:0] :
+                  last  ? {r1[3:2], z_next, c_next, ins, pc[11]} : {r1, r0};
+`else
+  assign uo_out = clk ? high : low;
+`endif
+
+endmodule

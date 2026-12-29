@@ -1,0 +1,33 @@
+{
+  "//": "the Metal2 power stripes in the die margins (HARDEN.md): rows widened to the edge sites (margins 1 site: core x 0.48-85.92) so the Metal1 rails reach a VPWR stripe at x 0.84-2.04 and a VGND stripe at 83.88-85.08 (one per side instead of a pair per end; pdngen's offset and spacing: centre 1.44 = 0.48 + 0.96, centre 84.48 = 1.44 + 1.2 + 81.84); hard placement blockages keep every cell inside the original core 2.88-83.52",
+  "LEFT_MARGIN_MULT": 1,
+  "RIGHT_MARGIN_MULT": 1,
+  "PDN_VOFFSET": 0.96,
+  "PDN_VSPACING": 81.84,
+  "PDN_VPITCH": 200,
+  "//pins": "the LEF's Metal3 power pins kept at the template's strap extent 2.88-83.52 (the shuttle's micro_container.py check_micro_tile admits a tile only with them exactly there; Magic declares the whole strap the pin, so the strap ends in the margins become obstructions): flow.py Tile.TemplatePowerPins, lef_template_pins.py",
+  "TEMPLATE_POWER_PIN_X": [2.88, 83.52],
+  "HARD_PLACEMENT_BLOCKAGES": [
+    [
+      0,
+      0,
+      2.88,
+      68.04
+    ],
+    [
+      83.52,
+      0,
+      86.4,
+      68.04
+    ]
+  ],
+  "//2": "the MicroCPU as designed (four clocks a word, INCP/DECP, every flop on the asynchronous reset: trials/tt_um_pettit_microcpu_t.v with ARST, 4175 um2 at AREA 1; 4614 after the buffers and the clock tree, 105% of the old usable area) on the margin-stripe tile",
+  "VERILOG_FILES": [
+    "dir::trials/tt_um_pettit_microcpu_t.v"
+  ],
+  "VERILOG_DEFINES": [
+    "ARST"
+  ],
+  "PL_TARGET_DENSITY_PCT": 94,
+  "//3": "second and third draws of the MicroCPU as designed on the margin-stripe tile: density 94 (mc1 at 96 froze at 18 Metal2 shorts)"
+}
