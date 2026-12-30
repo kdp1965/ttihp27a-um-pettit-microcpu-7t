@@ -20,11 +20,50 @@ import random
 import sys
 
 import cocotb
+from cocotb.handle import HierarchyObject
 from cocotb.triggers import Timer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 from microcpu import Host, Model, assemble  # noqa: E402
+
+
+async def init_flops(dut):
+    """Gate level: every flop of the netlist still X gets a pseudo-random power-up value
+    (GL_INIT_SEED, default 1; 0 = all zeros), a nanosecond before the first clock edge.  A
+    synchronous reset that ABC folds into a flop's own cone (D = q & !q under reset) never
+    clears X in four-state simulation, although every real power-up value does: the
+    TTLC-lite's fetch counter stayed X forever (ttihp27a-um-pettit-7t-projects, HARDEN.md),
+    and a bench that passes without this does so by the luck of its logic's shape.  The 7T
+    cells' `reg Q` takes the deposit and so does the PDK cells' UDP-driven Q (the PDK shmoo's
+    34 flops, s3); at RTL there is no Q pin and nothing happens.  Idempotent: a flop that
+    already has a value is left alone."""
+    if os.environ.get("GATES") != "yes":
+        return
+    seed = int(os.environ.get("GL_INIT_SEED", "1"))
+    rnd = random.Random(seed)
+    n = 0
+
+    def walk(h):
+        nonlocal n
+        for c in h:
+            try:
+                q = c.Q
+            except AttributeError:
+                if isinstance(c, HierarchyObject):
+                    walk(c)                 # a sub-tile of a container
+                continue
+            try:
+                if not q.value.is_resolvable:
+                    q.value = rnd.getrandbits(1) if seed else 0
+                    n += 1
+            except Exception:
+                pass
+
+    walk(dut.user_project)
+    if n:
+        await Timer(1, unit="ns")       # the values settle through the logic before the first edge
+        dut._log.info("gate level: %d flops initialized (seed %d)", n, seed)
 
 HALF = 10  # ns
 
@@ -78,6 +117,7 @@ INIT = assemble("LDI 0\n ST R0\n ST R1\n ST R2\n ST R3\n ADI 0")   # every regis
 
 async def start(dut):
     """Reset, then the instructions that give every flop a value (on this chip reset clears them too; the gf180mcu and sky130 chips clear the PC, the phase and the JMP state only, and the sequence keeps the bench the same for all three)."""
+    await init_flops(dut)               # gate level: the netlist's power-up values
     await reset(dut)
     m = Model()
     for i, w in enumerate(INIT):
