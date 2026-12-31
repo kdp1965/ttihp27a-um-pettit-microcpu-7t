@@ -10,7 +10,7 @@ clocks, and returns the five things the chip shows a host, as two words:
     first   bits  7:0   phase 1, clk high   R3 in [7:4], R2 in [3:0] (as before the instruction)
             bits 15:8   phase 3, clk high   [5] = Z, [4] = C
             bits 23:16  phase 3, clk low    A in [7:4], the next PC[11:8] in [3:0]
-            bits 31:24  phase 0, clk high   R1 in [7:4], R0 in [3:0]
+            bits 31:24  phase 0, clk high   R1 in [7:4], R0 in [3:0] (the IHP chip: SP after INSP, PUSH and LDSP)
     second  bits 31:24  phase 0, clk low    the next PC[7:0]
 
     from ttboard.boot.demoboard_detect import DemoboardDetect
@@ -28,7 +28,8 @@ Cpu asks the RP2 for every word.  FastCpu does not: the PIO turns the program
 counter it reads into the address of a table entry and DMA channels fetch that
 entry into the PIO; LDM and STM are served the same way from a table that is
 the memory; only IN, OUT, CALL, RET and JPX reach Python, through an interrupt.  (It has
-no STN: nothing in it reads {R3, R2}.)
+no STN: nothing in it reads {R3, R2}; and no stack: PUSH, INSP and IN 14 are counted as
+unsupported.  Cpu has both.)
 
     fast = microcpu_host.FastCpu(tt)            # an 11 MHz clock on a 133 MHz RP2350
     fast.load("/fib.rom")
@@ -120,11 +121,23 @@ def is_gf(tt):
         return True
 
 
+def is_ihp(tt):
+    """Whether it is the IHP MicroCPU (ttihp27a), which has the stack pointer: PUSH (9D) and INSP (9C) step it
+    and show it in the place of {R1, R0} after the word, IN 14 is the host's mem[SP], and LDSP (F9) shows it
+    too.  The FPGA breakout is taken to carry it."""
+    try:
+        return str(tt.shuttle.run).lower().startswith("ttihp")
+    except Exception:
+        return True
+
+
 class Cpu:
-    def __init__(self, tt, freq=2_000_000, half=2, late=0, sm_id=4, gf=None):
+    def __init__(self, tt, freq=2_000_000, half=2, late=0, sm_id=4, gf=None, ihp=None):
         """freq: of the PIO.  The project's clock is freq / (2 * half) while a word is given.
-        gf: True for the gf180mcu / IHP MicroCPU, False for the sky130 one; None: from the board's shuttle (is_gf)."""
+        gf: True for the gf180mcu / IHP MicroCPU, False for the sky130 one; None: from the board's shuttle (is_gf).
+        ihp: True for the IHP one, with the stack pointer (is_ihp)."""
         self.gf = is_gf(tt) if gf is None else bool(gf)
+        self.ihp = is_ihp(tt) if ihp is None else bool(ihp)
         assert 2 <= half <= 16 and 0 <= late < half
         self.tt = tt
         assert sm_id == 4                           # PIO1, state machine 0: _loop has its registers
@@ -145,7 +158,7 @@ class Cpu:
             self.sm.get()
         self.sm.active(1)                           # it stops at the first out, clk low
         self.tt.reset_project(False)
-        self.pc = 0; self.pend = False; self.r = 0; self.a = 0; self.flags = 0
+        self.pc = 0; self.pend = False; self.r = 0; self.a = 0; self.flags = 0; self.sp = 0
 
     def word(self, u):
         """Four clocks with the 32 bits u on ui_in, a byte a clock; returns the two words read."""
@@ -177,9 +190,9 @@ class Cpu:
         with open(rom_path, "rb") as f:
             rom = f.read()
         self.reset()
-        st = array("I", [0, 0, 0, 0, 1 if self.gf else 0])     # st[4] in: the chip has INCP and DECP
+        st = array("I", [0, 0, 0, 0, 1 if self.gf else 0, 1 if self.ihp else 0])     # st[4] in: the chip has INCP and DECP; st[5]: the stack pointer
         _loop(rom, len(rom) // 2, self.mem, self.out, self.inp, self.stack, limit, st)
-        self.pc, self.r, self.a, self.flags = st[0], st[1], st[2], st[3]
+        self.pc, self.r, self.a, self.flags, self.sp = st[0], st[1], st[2], st[3], st[5]
         return st[4]
 
     def close(self):
@@ -192,8 +205,9 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
     """Cpu.run's loop, compiled: PIO1's state machine 0 through its registers."""
     txf = ptr32(0x50300010); rxf = ptr32(0x50300020); fstat = ptr32(0x50300004)
     r16 = ptr16(rom); m = ptr8(mem); o = ptr8(out); ip = ptr8(inp); s = ptr32(st); sk = ptr16(stack)
-    pc = 0; pend = 0; r = 0; ui = 0; a = 0; x = 0; x2 = 0; count = 0; u = 0; w = 0; sp = 0
+    pc = 0; pend = 0; r = 0; ui = 0; a = 0; x = 0; x2 = 0; count = 0; u = 0; w = 0; sp = 0; spv = 0; p0 = 0
     gf = int(s[4])                                  # the chip has INCP and DECP (F8..FF are not jumps)
+    ihp = int(s[5])                                 # ... and the stack pointer (spv: SP as the chip last showed it)
     while count < limit:
         count += 1
         if pc < n:
@@ -210,7 +224,9 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
             ui = w & 0xFF
             if (ui >> 4) == 0xE:
                 if (ui & 15) == 15:
-                    ui = 0xE0 | (m[r] & 15)
+                    ui = 0xE0 | (m[r] & 15)         # LDM
+                elif (ui & 15) == 14 and ihp:
+                    ui = 0xE0 | (m[spv] & 15)       # IN 14: the top of the stack
                 else:
                     ui = 0xE0 | (ip[ui & 15] & 15)
             elif ui == 0xF5:                        # CALL
@@ -223,17 +239,25 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
         while fstat[0] & 0x100:
             pass
         x2 = rxf[0]
-        a = (x >> 20) & 15; r = (x >> 24) & 0xFF
+        a = (x >> 20) & 15; p0 = (x >> 24) & 0xFF
         npc = (((x >> 16) & 15) << 8) | ((x2 >> 24) & 0xFF)
         halted = 0
         if pend:
-            pend = 0
+            pend = 0; r = p0
         else:
+            if ihp and (ui == 0x9C or ui == 0x9D or ui == 0xF9):
+                spv = p0                            # INSP, PUSH, LDSP: the chip shows SP after them
+            else:
+                r = p0
             if (ui >> 4) == 9 and (ui & 15) >= 4:
                 if (ui & 15) == 15:
-                    m[r] = a
+                    m[r] = a                        # STM
                 elif (ui & 15) == 14:
                     m[x & 0xFF] = a                 # STN: {R3, R2}
+                elif (ui & 15) == 13 and ihp:
+                    m[spv] = a                      # PUSH: at the new SP
+                elif (ui & 15) == 12 and ihp:
+                    pass                            # INSP
                 else:
                     o[(ui & 15) - 4] = a
             if npc == pc:
@@ -243,7 +267,7 @@ def _loop(rom, n: int, mem, out, inp, stack, limit: int, st):
         pc = npc
         if halted:
             break
-    s[0] = pc; s[1] = r; s[2] = a; s[3] = (x >> 12) & 3; s[4] = count
+    s[0] = pc; s[1] = r; s[2] = a; s[3] = (x >> 12) & 3; s[4] = count; s[5] = spv
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +412,7 @@ class FastCpu:
         assert 5 <= half <= 8 and 2 <= late < half
         self.tt = tt
         self.gf = is_gf(tt) if gf is None else bool(gf)     # see is_gf
+        self.ihp = is_ihp(tt)                       # the stack instructions are counted as unsupported (see _trap)
         self.out = bytearray(10)
         self.inp = bytearray(15)
         self.stack = []                             # CALL's return addresses
@@ -491,9 +516,11 @@ class FastCpu:
             self.sm.put((w & 7) | ((w >> 3 & 7) << 8) | ((w >> 6 & 7) << 16) | ((w >> 9 & 7) << 24))
             return
         if w >> 4 == 0xE:
+            if n == 14 and self.ihp:
+                self.unsupported += 1               # IN 14, the top of the stack: no SP here (read SM takes it for {R1, R0})
             w = 0xE0 | (self.inp[n] & 15)
-        elif n == 14:
-            self.unsupported += 1                   # STN: nothing here reads {R3, R2}
+        elif n == 14 or (n >= 12 and self.ihp):
+            self.unsupported += 1                   # STN: nothing here reads {R3, R2}; INSP, PUSH: no SP
         else:
             self.out[n - 4] = self.latest[0] >> 28
         self.sm.put(w * 0x01010101)

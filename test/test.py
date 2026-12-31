@@ -3,8 +3,8 @@
 """The bench is the host.  For every word (four clocks) it presents the
 instruction, or a JMP's address three bits a clock, and reads from uo_out what
 the chip shows a host: {R3, R2} on the second clock, the flags, then PC[11:8]
-and A, on the last, then {R1, R0}, then PC[7:0].  All are checked against
-tools/microcpu.py.
+and A, on the last, then {R1, R0} (SP after PUSH, POP and LDSP), then PC[7:0].
+All are checked against tools/microcpu.py.
 
   - random words (STEPS from the environment, default 30000), with a reset
     now and then;
@@ -13,7 +13,10 @@ tools/microcpu.py.
     that memory and the ports from what it reads on the pins (class Host);
   - test/call.asm: CALL, RET, JPX and stores through {R3, R2};
   - test/ptr.asm: INCP and DECP, a pointer walked over 40 cells with an 8-bit
-    loop count.
+    loop count;
+  - test/stack.asm: LDSP, PUSH, POP (IN 14 then INSP) and STSP, a subroutine saving A and R2;
+  - test/mul.asm and test/div.asm: MULS and DIVS, every 4 x 4 product's high
+    nibble and every 4 / 4 quotient into the memory, and 8-bit ones on the ports.
 """
 import os
 import random
@@ -79,16 +82,15 @@ async def reset(dut):
 
 async def word(dut, m, w, what, check=True):
     """Four clocks.  w: ui_in for an instruction, the 12-bit address after a JMP.  clk is low on entry and on exit.
-    check=False: the registers are not known yet, so only the PC is compared.  Returns the A, {R1, R0} and {R3, R2} read."""
+    check=False: the registers are not known yet, so only the PC is compared.  Returns the A, the first clock's
+    byte ({R1, R0}, or SP after an instruction that writes it) and {R3, R2} read."""
     lo = int(dut.uo_out.value)
     assert lo == m.pc & 0xFF, "%s: PC[7:0] %02x, model PC %03x" % (what, lo, m.pc)
     operand = m.pend
     old = list(m.r)
     m.step(w)
-    # {R3, R2} on the second clock: as before the instruction, but bit 0 of one it writes is the new bit
-    wr = () if operand else (w & 3,) if (w >> 4) == 8 and (w & 0xC) else ((), (), (2, 3), (3,))[w & 3] if (w & 0xF8) == 0xF8 else ()   # ST INC DEC; INCP R2, DECP R2 write both
-    r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k in wr else old[k] for k in (2, 3)]
-    r32 = (r32[1] << 4) | r32[0]
+    r32 = old[2] | (old[3] << 4) if operand else m.r32_shown(w, old)
+    p0 = m.sp if not operand and m.spw(w) else m.port        # what the first clock after the word shows
     for ph in range(4):
         dut.ui_in.value = ((w >> (3 * ph)) & 7) if operand else w
         await Timer(HALF, unit="ns")
@@ -105,8 +107,8 @@ async def word(dut, m, w, what, check=True):
             f = int(dut.uo_out.value) >> 4 & 3
             assert f == (m.z << 1) | m.c, "%s after %03x: Z C = %d %d, model %d %d" % (what, w, f >> 1, f & 1, m.z, m.c)
         if ph == 3:
-            port = int(dut.uo_out.value) if check else m.port
-            assert port == m.port, "%s after %03x: {R1, R0} %02x, model %02x" % (what, w, port, m.port)
+            port = int(dut.uo_out.value) if check else p0
+            assert port == p0, "%s after %03x: %s %02x, model %02x" % (what, w, "SP" if p0 is m.sp and m.spw(w) else "{R1, R0}", port, p0)
         dut.clk.value = 0
     await Timer(1, unit="ns")
     return v >> 4, port, r32
@@ -179,7 +181,7 @@ async def test_memory(dut):
     m = await restart(dut)
     for i in range(3000):
         pc, pend = m.pc, m.pend
-        ui = host.present(pc, pend, m.a, m.port)
+        ui = host.present(pc, pend, m.a)
         a, port, port2 = await word(dut, m, ui, "mem word %d" % i)
         host.took(ui, pend, a, port, port2)
         if m.pc == pc:
@@ -199,10 +201,10 @@ async def test_call(dut):
     with open(os.path.join(HERE, "call.asm")) as f:
         host = Host(assemble(f.read()))
     m = await restart(dut)
-    a = port = 0
+    a = 0
     for i in range(3000):
         pc, pend = m.pc, m.pend
-        ui = host.present(pc, pend, a, port)        # the host works from what it read on the pins
+        ui = host.present(pc, pend, a)              # the host works from what it read on the pins
         a, port, port2 = await word(dut, m, ui, "call word %d" % i)
         host.took(ui, pend, a, port, port2)
         if not pend and m.pc == pc:
@@ -223,7 +225,7 @@ async def test_pointer(dut):
     m = await restart(dut)
     for i in range(3000):
         pc, pend = m.pc, m.pend
-        ui = host.present(pc, pend, m.a, m.port)
+        ui = host.present(pc, pend, m.a)
         a, port, port2 = await word(dut, m, ui, "ptr word %d" % i)
         host.took(ui, pend, a, port, port2)
         if not pend and m.pc == pc:
@@ -235,3 +237,50 @@ async def test_pointer(dut):
     assert port == 0x32 and m.port2 == 0, "pointer %02x, count %02x" % (port, m.port2)
     assert host.out[4] == 0xA and host.out[5] == 0x5, "output ports 4 and 5: %x %x" % (host.out[4], host.out[5])
     dut._log.info("halted after %d words: 40 cells from 0x0A written through a pointer stepped by INCP, counted by DECP", i + 1)
+
+
+async def program(dut, name, limit=3000):
+    """Run test/<name>.asm with the bench as the host, from the pins, to its HALT.  -> (words, model, host)"""
+    with open(os.path.join(HERE, name + ".asm")) as f:
+        host = Host(assemble(f.read()))
+    m = await restart(dut)
+    a = 0
+    for i in range(limit):
+        pc, pend = m.pc, m.pend
+        ui = host.present(pc, pend, a)
+        a, port, port2 = await word(dut, m, ui, "%s word %d" % (name, i))
+        host.took(ui, pend, a, port, port2)
+        if not pend and m.pc == pc:
+            return i + 1, m, host
+    assert False, "%s: no HALT in %d words" % (name, limit)
+
+
+@cocotb.test()
+async def test_stack(dut):
+    """stack.asm: LDSP, PUSH, POP, STSP; a subroutine that saves A and R2 on the stack.  The host stores at the SP
+    the chip shows after a PUSH and gives mem[SP] to IN 14 from the SP it saw last; INSP then steps it."""
+    n, m, host = await program(dut, "stack")
+    assert host.mem[0x7C:0x80] == [4, 3, 5, 9], "stack memory %s" % host.mem[0x7C:0x80]
+    assert host.out[:8] == [0xC, 0x7, 0xA, 0x0, 0x8, 0x9, 0x5, 0xE], "output ports %s" % host.out[:8]
+    assert m.sp == 0x80 and host.sp == 0x80, "SP %02x, the host's %02x" % (m.sp, host.sp)
+    dut._log.info("halted after %d words: four nibbles pushed from SP = 0x80 and popped back (sum 10), A and R2 saved and restored around a subroutine", n)
+
+
+@cocotb.test()
+async def test_mul(dut):
+    """mul.asm: MULS.  13 x 11, 7 x 9 + 6, 0xB7 x 0xD nibble by nibble, and the high nibble of every 4 x 4 product."""
+    n, m, host = await program(dut, "mul", 6000)
+    want = [(a * b) >> 4 for a in range(16) for b in range(16)]
+    assert host.mem == want, "products %s" % host.mem
+    assert host.out[:7] == [0xF, 0x8, 0x5, 0x4, 0xB, 0x4, 0x9], "output ports %s" % host.out
+    dut._log.info("halted after %d words: 13 x 11 = 0x8F, 7 x 9 + 6 = 0x45, 0xB7 x 0xD = 0x94B, and 256 products' high nibbles in the memory", n)
+
+
+@cocotb.test()
+async def test_div(dut):
+    """div.asm: DIVS.  13 / 4, 199 / 9 in eight steps, and every 4 / 4 quotient (by zero: 0xF)."""
+    n, m, host = await program(dut, "div", 6000)
+    want = [(a // b if b else 15) for a in range(16) for b in range(16)]
+    assert host.mem == want, "quotients %s" % host.mem
+    assert host.out[:5] == [3, 1, 6, 1, 1], "output ports %s" % host.out
+    dut._log.info("halted after %d words: 13 / 4 = 3 r 1, 199 / 9 = 22 r 1, and 256 quotients in the memory", n)

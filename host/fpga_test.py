@@ -10,10 +10,11 @@ copies host/microcpu_host.py and the test files to the board's flash, then:
 
   - streams random words through the PIO and compares every word's flags, A,
     {R1, R0} and PC with tools/microcpu.py;
-  - runs test/fib.asm, test/mem.asm and test/count.asm with the board as the
-    host (its memory, its ports), with Cpu's compiled loop and then with
-    FastCpu (the PIO and DMA fetching the program and serving the memory;
-    --fhalf, --flate), and compares where they end with the model's host.
+  - runs the programs in test/ (fib, mem, memrw, call, sub, count, ptr, stack,
+    mul, div) with the board as the host (its memory, its ports), with Cpu's
+    compiled loop and then with FastCpu (the PIO and DMA fetching the program
+    and serving the memory; --fhalf, --flate; it skips the ones with STN or
+    the stack), and compares where they end with the model's host.
 
 The defaults give a 500 kHz project clock.  For a fast one put the PIO on the
 system clock (--freq 0) and read late: on the FPGA breakout (TTDBv3, RP2350B
@@ -48,10 +49,10 @@ def random_stream(words, seed=1):
         else: w = rng.randrange(256) if rng.random() < 0.5 else rng.randrange(0xA0)
         old = list(m.r)
         m.step(w)
-        # {R3, R2} as before the instruction, but bit 0 of one it writes is already the new bit
-        wr = () if operand else (w & 3,) if (w >> 4) == 8 and (w & 0xC) else ((), (), (2, 3), (3,))[w & 3] if (w & 0xF8) == 0xF8 else ()   # ST INC DEC; INCP R2, DECP R2 write both
-        r32 = [(old[k] & 0xE) | (m.r[k] & 1) if k in wr else old[k] for k in (2, 3)]
-        v = (r32[1] << 4) | r32[0] | (((m.z << 5) | (m.c << 4)) << 8) | (((m.a << 4) | (m.pc >> 8)) << 16) | (m.port << 24)
+        # {R3, R2} as before the instruction, but bit 0 of one it writes is already the new bit; SP in the place of {R1, R0} after INSP, PUSH, LDSP
+        r32 = (old[3] << 4) | old[2] if operand else m.r32_shown(w, old)
+        p0 = m.sp if not operand and m.spw(w) else m.port
+        v = r32 | (((m.z << 5) | (m.c << 4)) << 8) | (((m.a << 4) | (m.pc >> 8)) << 16) | (p0 << 24)
         mask = 0xFFFF30FF if i >= len(init) else 0x000F0000       # before the registers are set: the PC only
         stim += pack(w, operand).to_bytes(4, "little")
         exp += v.to_bytes(4, "little") + mask.to_bytes(4, "little") + ((m.pc & 0xFF) << 24).to_bytes(4, "little") + (0xFF000000).to_bytes(4, "little")
@@ -97,7 +98,7 @@ def main():
     ap.add_argument("--fhalf", type=int, default=6, help="FastCpu: PIO (system clock) cycles in half a project clock"); ap.add_argument("--flate", type=int, default=3)
     ap.add_argument("--flat", type=int, default=3); ap.add_argument("--fwait", type=int, default=4); ap.add_argument("--fgap", type=int, default=4)
     a = ap.parse_args()
-    progs = ["fib", "mem", "memrw", "call", "sub", "count", "ptr"]; d = tempfile.mkdtemp(); mp = ["mpremote", "connect", a.port]
+    progs = ["fib", "mem", "memrw", "call", "sub", "count", "ptr", "stack", "mul", "div"]; d = tempfile.mkdtemp(); mp = ["mpremote", "connect", a.port]
     stim, exp = random_stream(a.words)
     files = {"mc_stim.bin": stim, "mc_exp.bin": exp}
     want = {}
@@ -129,7 +130,7 @@ def main():
             name, us, pc, r, acc, traps, outs, mem, unsup = rest.split()
             count, m, h = want[name]
             if int(unsup):
-                print("PIO + DMA  %s.asm: not run to the end: it uses STN, which FastCpu does not have" % name); continue
+                print("PIO + DMA  %s.asm: not run to the end: it uses STN or the stack, which FastCpu does not have" % name); continue
             got = (int(pc), int(r), int(acc), outs, mem)
             exp_ = (m.pc, m.port, m.a, bytes(h.out).hex(), bytes(h.mem).hex())
             same = got == exp_ and int(us) >= 0; ok &= same

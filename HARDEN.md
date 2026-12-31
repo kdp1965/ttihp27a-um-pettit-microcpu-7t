@@ -570,3 +570,160 @@ a third from the typical corner, where the resizer works, to the slow one, and t
 default 20% repair margin does not cover it (the glyph-7t repository's t6/t7:
 DESIGN_REPAIR_MAX_SLEW_PCT 35 there and here since t4; the defaults were enough
 for t2 and t3's draws, the margin keeps the runner's draw clean too).
+
+## A stack pointer, MULS and DIVS (2026-12-30)
+
+t4 left a third of the core free (66.6%), so the CPU got what Ken wanted: a stack pointer
+loaded and read through R1:R0, used for a stack in the host's memory so that R3:R2 stays free
+for arithmetic, shown to the host on the pins; and multiply and divide steps. The design
+(src/tt_um_pettit_microcpu.v's header and docs/info.md have the contract):
+
+- **SP**: two 4-bit halves that rotate a bit a clock like every register (no hold mux), 8
+  flops. `PUSH` (9D) and `INSP` (9C) step it as INCP / DECP step a pair, through the same
+  serial adder and the same pair-high half adder with `jt` as its carry, SP in the pair's
+  place; `LDSP` (F9) loads it from R1:R0 and `STSP` (FB) reads it back, a bit a clock. Full
+  descending, 0 after reset. The chip never gives the host arithmetic to do: after the three
+  instructions that write SP the first clock after the word shows SP in the place of R1:R0
+  (`ui_in` still holds the instruction then, in every host here: the PIO programs put the next
+  word out after that read), and the host keeps what it saw.
+- **POP is two words.** The first cut had POP as `EE`, an `E` code, since only an `E`
+  instruction loads A from the host; the model's trace showed SP never stepping up: the host
+  replaces the operand of every `E` instruction with the data, so the chip sees `E` plus data
+  and cannot tell a POP from an IN. A one-word POP would need the chip to find a flag in the
+  bits the data does not use at each clock, four different bytes from the host, or a flop
+  set by the word before. The free way: `IN 14` is the top of the stack, a host convention
+  like `LDM`, and `INSP` steps SP up in a word of its own; the assembler writes the pair for
+  `POP`. OUT 8 and 9 are gone to the two step codes (OUT 0-7 remain).
+- **MULS** (FD): one shift-and-add step, R3:A = (R3 + (A[0] ? R2 : 0)) : A, shifted right,
+  four steps for R2 x A + R3. Bit-serial on the existing adder working one bit ahead (R3[i+1]
+  + R2[i+1], bit 0's carry computed at the first clock), so that the sum lands in R3 shifted
+  right; the multiplier bit is kept in `jt`, and the sum's bit 0, which has to reach A's top
+  at the last clock, waits in C: C ends as the new A[3]. One flop would have done the same at
+  30 um2; the flag was the cheaper register.
+- **DIVS** (FF): one restoring step. A left shift is the one thing a right-rotating register
+  cannot give a bit at a time (the bit below is gone when its clock comes), so DIVS works
+  all at the first clock, when every register is in place: a 4-bit subtractor {R3[2:0], A[3]}
+  - R2 and the compare from its borrow, and R3 and A written whole, one place round, so
+  that the three rotations left bring them into place. The phase-1 view then shows the new R3
+  entirely (the bench knows).
+
+Synthesis, in the 7T cells (`make synth`), um2 of cells; the ABC area script is Ken's
+`abc_area.abc` from the player (deepsyn, dch, amap, mfsmap: harden/abc_area.json as the
+overlay), which the t4 recipe did not use:
+
+| run | design | strategy | um2 | cells |
+|---|---|---|---|---|
+| t4 | as hardened | AREA 1 | 2870 | 283 |
+| s9 | the same | ABC area script | 2667 | 264 |
+| s5 | + SP, PUSH, LDSP, STSP, MULS (POP as `EE`) | AREA 1 | 3644 | 372 |
+| s6 | the same | ABC area script | 3426 | 351 |
+| s7 | SP and the stack only | ABC area script | 3281 | 336 |
+| s8 | + DIVS | ABC area script | 3665 | 390 |
+| s11 | POP as `IN 14` + `INSP`, the pair's all-ones test per source | ABC area script | 3641 | 386 |
+
+So against the same strategy the additions are 974 um2: 237 in the eight flops, 737 in 114
+cells of logic; the stack is about 610 of it (the SP's write and step muxes, the extra
+adder operands, the 8-mux view), MULS 145, DIVS 240. The ABC script takes 6% off everything.
+Placed, 3641 um2 of cells is about 84% of the 4979 um2 core (t4 went from 2870 synthesized
+to 3316 placed): over the 80% the micro slot has routed comfortably at so far, so t5 is the
+test of whether it routes at all. The ways down if it does not: DIVS (-240 um2, to 79%), or a
+4-bit SP for a 16-nibble stack page (-120 in flops and about -150 in logic).
+
+Bench (RTL, Icarus): 8/8, 30000 random words over all 256 codes with the model
+(tools/microcpu.py) tracking SP, MULS's C and the DIVS view, test/stack.asm (a stack at 0x80,
+a subroutine saving A and R2), test/mul.asm (every 4 x 4 product's high nibble into the
+memory; 0xB7 x 0xD nibble by nibble) and test/div.asm (every 4 / 4 quotient; 199 / 9 in
+eight steps). The FPGA breakout build: 253 LCs, 35.5 MHz (not yet run on the board). The
+board host (host/microcpu_host.py `Cpu`) has the stack; `FastCpu` counts PUSH, INSP and
+IN 14 as unsupported like STN, since its read state machine takes the first clock's byte for
+R1:R0 whatever the instruction.
+
+### t5 and t6 failed in the legalizer, and why (2026-12-30)
+
+t5 (the s11 design, the t4 recipe plus the ABC area script, density 80) and t6 (density 92)
+both failed in OpenROAD.CTS: the legalizer that runs after the clock tree is built left four
+cells overlapping (DPL-0033; a dfrtp on an inverter). The router never ran, so the routing
+layers had nothing to do with it. Nor was it a shortage of sites as such: the padding is 0
+in this recipe, and the core (4979 um2) had 13% free at that point. Density 92 placed the
+same (the placer reports "target density too low" and uses the utilization instead).
+Cells placed, from the DEFs and the LEF sizes (the clock tree's cells are what CTS added):
+
+| run | after placement | after CTS | legalizer |
+|---|---|---|---|
+| t4 (40 flops, as promoted) | 2920 um2, 58.6% | 3153 um2, 63.3% (+24 cells: 15 buf_4, 9 buf_2, 233 um2) | OK |
+| t5 (48 flops, the full design) | 3680 um2, 73.9% | 4304 um2, 86.5% (+65 cells: 47 buf_4, 6 buf_2, 12 inv_1, 624 um2) | 4 cells illegal |
+| t7 (the full design without DIVS) | 3425 um2, 68.8% | 3981 um2, 80.0% (+55 cells, 556 um2) | OK (its routing below) |
+
+The clock tree had nearly tripled for eight more flops. The cause is the output view,
+`uo_out = clk ? high : low`: the clock is data there, and TritonCTS follows a clock through
+every combinational cell it meets (the way it handles gated clocks), so every net of that
+cone that the mapper had built counts as a clock net and gets a buffer tree of its own.
+In t4 the fourteen mux gates sat directly on `clk` and drove the output ports, one tree of
+7 buffers; with the area script the mapper shared the clock into the logic behind the view
+(a nand2, two nand3s, a nor2 and an inverter on `clk`, and five internal nets of 3 to 9
+sinks below them), and CTS built nine trees: 3 buffers for each of the derived nets, 9 for
+the 50-sink register net, plus dummy loads, 620 um2 of a 4979 um2 core. All 48 flop clock
+pins are on `clk` itself: no gated clock in the design, only a clock-tree step that cannot
+tell a mux select from a clock gate.
+
+What did not work: `set_clock_sense -stop_propagation` on the five combinational pins on
+`clk` (run t5s, CTS rerun on t5's placement with the SDC change): the SDC ran ("stopped at
+5 pins"), STA obeyed, and TritonCTS built the same nine trees. It walks the netlist, not the
+timing graph's clock sense.
+
+What does: the view is now a module of its own, `tt_um_pettit_microcpu_7t_view` with
+`(* keep_hierarchy *)`, eight muxes selected by the clock and nothing else. Yosys's flatten
+leaves it, ABC maps it alone (the library has `mux2_1`), so the clock meets eight muxes and
+48 flops. In the FPGA build it costs nothing (256 LCs, 35.9 MHz; nextpnr takes the
+hierarchy); bench 8/8. The PDK MicroCPU (ttihp27a-um-pettit-microcpu, mc2e) has the same
+view and has not been checked for the same waste.
+
+The margin-stripe template (trials/trial_margin4_mc2.json, mc2e) does not add sites either:
+its core is the same 4979 um2 with the margins blocked; what it gives is routable sites,
+the Metal2 under the 16 columns of the template's stripes. harden/m4lanes.json (Metal4 as
+a routing layer between the lanes of the container's stripe pairs) and harden/m4margin.json
+(that plus the margin stripes) are for a slot in Ken's own container only, where trial m4a
+of ttihp27a-um-pettit-7t-projects showed the container itself routes with no Metal4 over the
+micro slots (the two nets that crossed proj4 in c8 moved into the spine; clean, 7 router
+iterations against c8's 10). The shuttle's generic container keeps Metal4 for itself.
+
+### The router, then: Metal4 open between the container's stripe lanes (2026-12-30)
+
+With the legalizer passed, the standard micro template (Metal2 and Metal3, the two Metal2
+stripe pairs over the core) was the limit:
+
+| run | design | template | router (violations by iteration) | result |
+|---|---|---|---|---|
+| t7 | the old RTL without DIVS, 80.0% after CTS | standard | 1528 2989 ... 2200-3000 for 40 iterations, spikes to 7769 | stopped at iteration 43 (runs/t7/STOPPED.txt) |
+| t8 | the full design with the view module, 75.9% after CTS | standard | 930 2026 2145 1895 ... 881 876 2159 1159 848 840 824 | stopped at iteration 25 on Ken's word |
+| t9 | the same | harden/m4lanes.json: RT_MAX_LAYER Metal4, obstructions over the three lanes | 340 292 306 10 1 1 0 | **CLEAN** |
+
+t4 at 64% had started at 272 and closed at iteration 13; t8 was at three times that count
+after twice the iterations and falling four a step. Ken's call: run with Metal4 open
+("kill t8 and let's just run with Metal4 open").
+
+t9: every signoff count 0 (route DRC, Magic DRC, LVS, antenna, slew); 3448 um2 synthesized,
+3943 um2 placed = 79.2% of the core (clock tree 195 um2, repair buffers 92); 10433 um of wire
+(t4 8605); hold +0.052 ns, setup +13.18 ns at the 20 ns clock; seven router iterations. The
+gate-level bench on the library's models: 8/8 (`make gl RUN=runs/t9`). The harden takes
+three minutes when the router converges; the two stopped runs had run an hour and a half.
+
+The recipe is the t4 recipe plus Ken's ABC area script and the Metal4 lanes. The lanes are
+the container's: Metal4 stripe pairs centred at 12.88 + 30k and 16.98 + 30k um, 2.1 um wide,
+0.6 um margin, so k = 4, 5, 6 cross the micro slots, and the slot sits FN at container x
+115.68-202.08 (x_tile = 202.08 - x_container): tile x 3.45-10.85, 33.45-40.85, 63.45-70.85,
+the full height. The design is therefore for a slot in Ken's 7t-projects container only;
+the shuttle's generic container keeps Metal4 for itself. The container side (trial m4a in a
+scratch worktree, clean): a Metal4 routing obstruction over each micro slot's body in
+harden/tall_container.py, which moved the two nets that crossed proj4 in c8 into the spine
+and cut the container's router from 10 iterations to 7.
+
+t10, the same design with the margin stripes as well (harden/m4margin.json, the PDK tile's
+mc2e recipe on the 7T rows, `make hardenpy`), stopped at the legalizer right after global
+placement: "placed in rows check failed (42)", the 42 endcap cells (two per 7T row) under
+the margin blockages. Not pursued: t9 routes in seven iterations without it, and the margin
+stripes were only ever about the Metal2 under the template's stripe columns.
+
+**harden/recipe.json is t9's recipe**: the ABC area script and the Metal4 lanes, on top of
+configure.py's micro tile; `make harden` with no overlay reproduces t9. (The m4lanes /
+m4margin / dens92 / abc_area overlay files of the day are folded in or dropped.)

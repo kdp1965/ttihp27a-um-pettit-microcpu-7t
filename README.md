@@ -38,15 +38,18 @@ quarter of a 1x1 tile, with only `clk`, `rst_n`, `ui_in` and `uo_out`). The top 
 
 ## In short
 
-- A 4-bit accumulator, four 4-bit registers, carry and zero flags, and a 12-bit program
-  counter: a 4096-word address space.
-- 37 instructions: add and subtract with carry, AND, OR, XOR, compare, shifts through carry,
+- A 4-bit accumulator, four 4-bit registers, an 8-bit stack pointer, carry and zero flags,
+  and a 12-bit program counter: a 4096-word address space.
+- 43 instructions: add and subtract with carry, AND, OR, XOR, compare, shifts through carry,
   register increment and decrement, 8-bit increment and decrement of a register pair (`INCP`,
   `DECP`: as in the gf180mcu version, not in the sky130 one of ttsky26e), four page branches, a conditional jump to any address,
-  call, return and a computed jump, input and output ports, and load and store to 256
-  nibbles of memory addressed by R1:R0, with R3:R2 as a second pointer for stores.
+  call, return and a computed jump, input and output ports, load and store to 256
+  nibbles of memory addressed by R1:R0, with R3:R2 as a second pointer for stores, a stack
+  in that memory (`PUSH`, `INSP`, `IN 14` for the top, `LDSP`, `STSP`: this chip only), and
+  one-step multiply and divide (`MULS`, `DIVS`: four steps for 4 x 4 and 4 / 4, this chip only).
 - Bit-serial: an instruction takes four clocks, and every register rotates as it runs, so no
-  flip-flop needs a hold mux. 40 flip-flops and a one-bit ALU.
+  flip-flop needs a hold mux. 48 flip-flops and a one-bit ALU (the divide step has a 4-bit
+  subtractor of its own).
 - The program, the data memory, the ports and the return addresses are outside the chip,
   kept by a host. It reads the program counter and every register from the outputs and
   presents each word on the inputs.
@@ -57,7 +60,7 @@ quarter of a 1x1 tile, with only `clk`, `rst_n`, `ui_in` and `uo_out`). The top 
 |------|------|
 | `src/tt_um_pettit_microcpu.v` | The CPU |
 | `tools/microcpu.py` | Assembler, reference model and host: `python3 tools/microcpu.py test/mem.asm -r 600` (`--sky` for the sky130 chip, which has no `INCP` and `DECP`) |
-| `test/` | cocotb bench: random words and the programs `fib.asm`, `mem.asm`, `call.asm` and `ptr.asm` against the model (`make -B`, or `make -B GATES=yes` on the hardened netlist) |
+| `test/` | cocotb bench: random words and the programs `fib.asm`, `mem.asm`, `call.asm`, `ptr.asm`, `stack.asm`, `mul.asm` and `div.asm` against the model (`make -B`, or `make -B GATES=yes` on the hardened netlist) |
 | `fpga/` | The design on the Tiny Tapeout FPGA breakout: `make`, `make upload` |
 | `host/` | `microcpu_host.py`: the host in MicroPython for the demo board's RP2. `Cpu` gives a word at a time through one PIO state machine (about 560,000 words a second with its compiled loop). `FastCpu` takes the processor out of the loop: PIO state machines and DMA channels fetch the program from a table and serve LDM and STM from another (1.3 to 1.7 million words a second); only IN and OUT reach Python. `fpga_test.py` runs the random test and the programs on the board against the model |
 | `harden/` | Local LibreLane harden: `make harden TAG=r1` (TT's recipe), `make hardenpy TAG=r1 OVERLAY=trials/trial_margin.json` (the Metal2 power stripes in the die margins, see below), then `make promote RUN=runs/r1`; [HARDEN.md](HARDEN.md) is the log of fitting the CPU on this tile |

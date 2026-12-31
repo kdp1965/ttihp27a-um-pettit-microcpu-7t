@@ -1,0 +1,30 @@
+{
+  "//": "This project's recipe on top of the micro tile's (configure.py), the t9 run of 2026-12-30 (HARDEN.md). The design is for a micro slot of Ken's own container, ttihp27a-um-pettit-7t-projects: the shuttle's generic container would not take it.",
+  "//abc": "Ken's ABC area script from the ADPCM player (strash, &deepsyn, dch, amap, mfsmap): -6% cells against the AREA 1 strategy.",
+  "SYNTH_ABC_STRATEGY_SCRIPT": "dir::abc_area.abc",
+  "//m4": "Metal4 as a routing layer too (the standard micro template stops at Metal3 and did not route this design: t8, 824 violations after 25 router iterations; with Metal4, 7 iterations to 0). The container keeps its own Metal4 to the spine (its trial m4a), except its vertical power stripe pairs: pairs centred at 12.88 + 30k and 16.98 + 30k um of the container, 2.1 um wide, and k = 4, 5, 6 cross the micro slots. The slot is placed FN with its body at container x 115.68-202.08, so in the tile's frame x = 202.08 - x_container; each lane takes 0.6 um of margin on both sides and the full height. The container's check (check_tall_tile's lane test) is to be extended to the micro slots when the design goes in.",
+  "RT_MAX_LAYER": "Metal4",
+  "ROUTING_OBSTRUCTIONS": [
+    [
+      "Metal4",
+      3.45,
+      0,
+      10.85,
+      68.04
+    ],
+    [
+      "Metal4",
+      33.45,
+      0,
+      40.85,
+      68.04
+    ],
+    [
+      "Metal4",
+      63.45,
+      0,
+      70.85,
+      68.04
+    ]
+  ]
+}
