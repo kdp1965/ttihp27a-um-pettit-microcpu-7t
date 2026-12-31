@@ -727,3 +727,11 @@ stripes were only ever about the Metal2 under the template's stripe columns.
 **harden/recipe.json is t9's recipe**: the ABC area script and the Metal4 lanes, on top of
 configure.py's micro tile; `make harden` with no overlay reproduces t9. (The m4lanes /
 m4margin / dens92 / abc_area overlay files of the day are folded in or dropped.)
+
+**The gds workflow's precheck is red on purpose** (pushed 2026-12-30 night, a07628b): the
+shuttle's precheck takes the repository for a standalone micro tile, whose routing may use
+Metal2 and Metal3 only, and reports "Forbidden layer Via3.drawing" on t9's Metal4 wire. That
+is the truth: this design is legal only inside the 7T projects container, which opened
+Metal4 over its micro slots (c9) and whose own chain checks the stripe lanes. Ken: keep the
+badge red "so it is clear it is not something that can be submitted" on its own; the
+precheck job stays. (The t4-era runs were green: Metal2/Metal3 only.)
