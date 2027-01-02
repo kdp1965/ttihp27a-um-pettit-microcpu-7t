@@ -91,8 +91,7 @@ make -C harden harden TAG=r1        # place and route
 make -C harden gl RUN=runs/r1       # gate-level simulation
 ```
 
-The layout uses 3943 um2 of cells, 79% of the available area. [`HARDEN.md`](HARDEN.md) is the full
-log of layout experiments.
+The layout uses 3943 um2 of cells, 79% of the available area.
 
 **NOTE:** The `gds` badge is red on purpose. This design fits only the
 [7T projects tile](https://github.com/kdp1965/ttihp27a-um-pettit-7t-projects), which holds it

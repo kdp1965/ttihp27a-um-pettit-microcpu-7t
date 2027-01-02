@@ -33,3 +33,5 @@ pdk
 harden/tt_block_micro_pgvdd_7t.def
 *.done
 harden/*.done
+# the layout log stays local
+HARDEN.md
