@@ -1,60 +1,115 @@
+# MicroCPU 7T
+
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# MicroCPU 7T Version
+A 4-bit CPU small enough for an IHP sg13cmos5l micro tile, about a quarter of a normal Tiny Tapeout
+tile. It has no memory of its own: a host, such as the demo board's microcontroller, supplies the
+program and holds the data.
 
-A bit-serial 4-bit accumulator CPU small enough for a Custom IHP sg13cmos5l **micro tile**.  This 
-version of MicroCPU is an experiment using Michael Bell's [seven-track cell library](https://github.com/MichaelBell/ihp-cmos5l-7t).
+This version is an experiment with Michael Bell's
+[seven-track cell library](https://github.com/MichaelBell/ihp-cmos5l-7t). The smaller cells made
+room for a stack pointer and multiply and divide instructions.
+
+- 4-bit accumulator, four 4-bit registers, 8-bit stack pointer, carry and zero flags
+- 47 instructions, including multiply and divide steps
+- Programs of up to 4096 words, and 256 nibbles of data memory, both held by the host
+- Bit-serial: four clocks per instruction, at up to 20 MHz
+- 48 flip-flops
+
+**[Read the datasheet](docs/info.md)** for the instruction set, the host interface and how to run
+the chip.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/block_diagram_dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/block_diagram.png">
-  <img alt="Block diagram" src="docs/block_diagram.png" width="640">
+  <img alt="MicroCPU block diagram" src="docs/block_diagram.png" width="640">
 </picture>
 
-- [Read the documentation for the project](docs/info.md): the instruction set and the host's side of the bus.
-- [MicroCPU IDE](https://kdp1965.github.io/microcpu-ide/): write, run and debug programs in the browser, in a simulator or on a Tiny Tapeout demo board over Web Serial ([repository](https://github.com/kdp1965/microcpu-ide)).
+## Example
 
-## In short
+Add 5 + 4 + 3 + 2 + 1 and send the result to output port 0:
 
-- A 4-bit accumulator, four 4-bit registers, an 8-bit stack pointer, carry and zero flags,
-  and a 12-bit program counter: a 4096-word address space.
-- 43 instructions:
-  - add and subtract with carry
-  - AND, OR, XOR, compare
-  - shifts through carry
-  - 4 and 8-bit register increment and decrement 
-  - page branches, conditional jump, call, return, computed jump
-  - input and output ports
-  - load and store to 256 nibbles of external memory
-  - stack pointer to external nibble memory
-  - 4-bit mutliply / divide
-- Bit-serial: an instruction takes four clocks, and every register rotates as it runs, so no
-  flip-flop needs a hold mux. 48 flip-flops and a one-bit ALU (the divide step has a 4-bit
-  subtractor of its own).
-- The program, the data memory, the ports and the return addresses are outside the chip,
-  kept by a host. It reads the program counter and every register from the outputs and
-  presents each word on the inputs.
+```
+        LDI 5        ; A = 5
+        ST  R1       ; R1 = A, the counter
+        LDI 0        ; A = 0, the sum
+loop:   ADD R1       ; A = A + R1
+        DEC R1       ; count down; sets Z at zero
+        BNZ loop     ; repeat until R1 is zero
+        OUT 0        ; send A to port 0
+        HALT         ; stop here
+```
 
-NOTE:
-  The GDS fails intentionally because it is not designed for a standard Tiny Tapeout micro-tile slot.
-  It uses directed Metal 4 routing which is not allowed in a standard micro-tile.  The shuttle's normal
-  precheck was left in place so that anyone copying this repo would not be able to submit as a standard 
-  micro-tile.
+Assemble it and run it on a software model of the CPU:
 
-## Files
+```
+python3 tools/microcpu.py sum.asm -r 20
+```
 
-| Path | What |
-|------|------|
-| `src/tt_um_pettit_microcpu.v` | The CPU |
-| `tools/microcpu.py` | Assembler, reference model and host: `python3 tools/microcpu.py test/mem.asm -r 600` (`--sky` for the sky130 chip, which has no `INCP` and `DECP`) |
-| `test/` | cocotb bench: random words and the programs `fib.asm`, `mem.asm`, `call.asm`, `ptr.asm`, `stack.asm`, `mul.asm` and `div.asm` against the model (`make -B`, or `make -B GATES=yes` on the hardened netlist) |
-| `fpga/` | The design on the Tiny Tapeout FPGA breakout: `make`, `make upload` |
-| `host/` | `microcpu_host.py`: the host in MicroPython for the demo board's RP2. `Cpu` gives a word at a time through one PIO state machine (about 560,000 words a second with its compiled loop). `FastCpu` takes the processor out of the loop: PIO state machines and DMA channels fetch the program from a table and serve LDM and STM from another (1.3 to 1.7 million words a second); only IN and OUT reach Python. `fpga_test.py` runs the random test and the programs on the board against the model |
-| `harden/` | Local LibreLane harden: `make harden TAG=r1` (TT's recipe), `make hardenpy TAG=r1 OVERLAY=trials/trial_margin.json` (the Metal2 power stripes in the die margins, see below), then `make promote RUN=runs/r1`; [HARDEN.md](HARDEN.md) is the log of fitting the CPU on this tile |
-| `local_build/` | The GDS, LEF and netlists of the clean local run mc2e, which the `gds` workflow publishes and prechecks (`custom_gds`) and which passes the shuttle's own micro tile container check: the CPU as designed on a tile whose Metal2 power stripes sit in the die margins, a VPWR and a VGND stripe in each at the template's spacing, instead of over 16 site columns of the core (`make hardenpy TAG=mc2e OVERLAY=trials/trial_margin4_mc2.json`) ([HARDEN.md](HARDEN.md)); simulated at gate level and prechecked |
+The [MicroCPU IDE](https://kdp1965.github.io/microcpu-ide/) runs programs in the browser
+([source](https://github.com/kdp1965/microcpu-ide)). Support for this version's stack, multiply and
+divide instructions is on its `7t` branch, which is not on the published page yet.
 
-## What is Tiny Tapeout?
+## Simulate the hardware
 
-Tiny Tapeout is an educational project that makes it easier and cheaper than ever to get
-digital and analog designs manufactured on a real chip. To learn more, visit
-https://tinytapeout.com.
+The test bench needs Icarus Verilog. It runs seven programs and 30,000 random words, and compares
+every register with the software model after each word.
+
+```
+pip install -r test/requirements.txt
+cd test
+make
+```
+
+## Run it on an FPGA
+
+The design also runs on the iCE40UP5K FPGA breakout for the Tiny Tapeout demo board. This needs the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) on your path, and `mpremote`:
+
+```
+make -C fpga
+python3 host/fpga_test.py --bitstream fpga/build/tt_um_pettit_microcpu_7t.bin
+```
+
+The test runs random words, the sample programs and random programs on the board and compares the
+results with the model. It writes nothing to the board's flash. To store the bitstream there, run
+`make -C fpga upload`. The test uses `host/microcpu_host.py`, which offers two hosts:
+
+| Host | How it works | Limits |
+| :--- | :--- | :--- |
+| `Cpu` | The microcontroller handles every word | About 150,000 words a second |
+| `FastCpu` | PIO and DMA fetch the program and serve memory and the stack, up to 1.5 million words a second | `IN`, `OUT`, `CALL`, `RET` and `JPX` go through a slower Python interrupt. Uses all three PIO blocks and eleven DMA channels |
+
+## Harden it
+
+The build needs a LibreLane 3.1.0rc1 checkout and the PDK. The comments in
+[`harden/Makefile`](harden/Makefile) explain the setup.
+
+```
+make -C harden pdk                  # add the seven-track library to the PDK
+make -C harden harden TAG=r1        # place and route
+make -C harden gl RUN=runs/r1       # gate-level simulation
+```
+
+The layout uses 3943 um2 of cells, 79% of the available area. [`HARDEN.md`](HARDEN.md) is the full
+log of layout experiments.
+
+**NOTE:** The `gds` badge is red on purpose. This design fits only the
+[7T projects tile](https://github.com/kdp1965/ttihp27a-um-pettit-7t-projects), which holds it
+together with two other designs. Its layout uses Metal 4, which a standard micro tile does not
+allow, so the shuttle's precheck fails. The check stays enabled so that nobody submits a copy of
+this repository as a standard micro tile.
+
+## Repository layout
+
+| Path | Contents |
+| :--- | :--- |
+| `src/` | The CPU, `tt_um_pettit_microcpu.v`, and its build settings |
+| `docs/` | Datasheet and block diagram |
+| `tools/microcpu.py` | Assembler and software model |
+| `test/` | Test bench and sample programs |
+| `host/` | MicroPython host for the demo board, and the board test |
+| `fpga/` | FPGA breakout build |
+| `harden/`, `lib/` | Layout scripts and the seven-track cell library |
+
+Licensed under [Apache 2.0](LICENSE).

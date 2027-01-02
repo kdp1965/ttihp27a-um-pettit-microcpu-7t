@@ -239,6 +239,7 @@ class Host:
             if ui & 15 == 15: self.mem[self.port] = a                             # STM
             elif ui & 15 == 14: self.mem[port2] = a                                # STN
             elif ui & 15 == 13 and self.ihp: self.mem[self.sp] = a                 # PUSH: at the SP the chip now shows
+            elif ui & 15 == 12 and self.ihp: pass                                  # INSP: nothing for the host
             else: self.out[(ui & 15) - 4] = a
 
 
