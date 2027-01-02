@@ -2,10 +2,11 @@
 
 ![](block_diagram.png)
 
-MicroCPU is a bit-serial 4-bit accumulator CPU that fits in an IHP sg13cmos5l 'micro' tile (the design is on gf180mcu too, in ttgf26e, and on sky130, in ttsky26e; this one has the gf180mcu chip's two extra instructions `INCP` and `DECP`, and of its own a stack pointer with `PUSH`, `INSP`, `LDSP` and `STSP`, and the multiply and divide steps `MULS` and `DIVS`). A micro
-tile has only a clock, a reset, eight inputs and eight outputs, so the program is kept outside
-the chip: a host (the RP2040 on the demo board) reads the program counter from `uo_out` and
-presents the word at that address on `ui_in`.
+MicroCPU is a bit-serial 4-bit accumulator CPU that fits in a Tiny Tapeout 'micro' tile. 
+A micro tile has only a clock, a reset, eight inputs and eight outputs, so the program and data
+memory is kept outside the chip.  A host (the RP2040 on the demo board) reads the program counter
+from `uo_out` when the MicroCPU presents it and supplies the instruction or data word at that
+address on the `ui_in` pins.
 
 The CPU has a 4-bit accumulator A, four 4-bit registers R0 to R3, an 8-bit stack pointer SP,
 a carry flag C, a zero flag Z and a 12-bit program counter (PC), a 4096-word address space.
@@ -26,7 +27,7 @@ all have a reset pin, and a tied one would cost a cell each.)
 
 ### What the host sees
 
-`uo_out` shows different things through an instruction. Together these five are the whole
+The `uo_out` pins show different things through an instruction. Together these five are the whole
 state of the CPU:
 
 | When                                  | `uo_out`                                            |
