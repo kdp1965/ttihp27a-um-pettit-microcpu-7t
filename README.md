@@ -2,8 +2,8 @@
 
 # MicroCPU 7T Version
 
-A bit-serial 4-bit accumulator CPU small enough for a Tiny Tapeout IHP sg13cmos5l **micro tile**.  This 
-version of MicroCPU is an experiment using Michael Bell's seven-track cell library.
+A bit-serial 4-bit accumulator CPU small enough for a Custom IHP sg13cmos5l **micro tile**.  This 
+version of MicroCPU is an experiment using Michael Bell's [seven-track cell library](https://github.com/MichaelBell/ihp-cmos5l-7t).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/block_diagram_dark.png">
@@ -34,6 +34,12 @@ version of MicroCPU is an experiment using Michael Bell's seven-track cell libra
 - The program, the data memory, the ports and the return addresses are outside the chip,
   kept by a host. It reads the program counter and every register from the outputs and
   presents each word on the inputs.
+
+NOTE:
+  The GDS fails intentionally because it is not designed for a standard Tiny Tapeout micro-tile slot.
+  It uses directed Metal 4 routing which is not allowed in a standard micro-tile.  The shuttle's normal
+  precheck was left in place so that anyone copying this repo would not be able to submit as a standard 
+  micro-tile.
 
 ## Files
 
